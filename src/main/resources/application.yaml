@@ -1,0 +1,18 @@
+ktor:
+  deployment:
+    port: 8080
+  application:
+    modules:
+      - com.stambulo.tracker.config.DatabaseKt.configureDatabase
+      - com.stambulo.tracker.config.SerializationKt.configureSerialization
+      - com.stambulo.tracker.config.StatusPagesKt.configureStatusPages
+      - com.stambulo.tracker.RoutingKt.configureRouting
+      - com.stambulo.tracker.config.SafetySchedulerKt.configureSafetyScheduler
+
+database:
+  jdbcUrl: "jdbc:postgresql://localhost:5432/tracker"
+  driverClassName: "org.postgresql.Driver"
+  username: "tracker"
+  password: "tracker"
+  maximumPoolSize: 10
+

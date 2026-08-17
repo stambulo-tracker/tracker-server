@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: tracker-postgres
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: tracker
+      POSTGRES_USER: tracker
+      POSTGRES_PASSWORD: tracker
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - tracker_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  tracker_postgres_data:
