@@ -13,8 +13,11 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
+import org.slf4j.LoggerFactory
 
 class CommandRepository {
+
+    private val logger = LoggerFactory.getLogger(CommandRepository::class.java)
 
     fun create(
         deviceId: String,
@@ -22,15 +25,15 @@ class CommandRepository {
     ): Long {
         val now = System.currentTimeMillis()
 
-        return transaction {
-            TrackerCommands.update({
+        val commandId = transaction {
+            TrackerCommands.update(where = {
                 (TrackerCommands.deviceId eq deviceId) and
                         (TrackerCommands.status eq "PENDING")
             }) {
                 it[status] = "SUPERSEDED"
             }
 
-            val result = TrackerCommands.insert  {
+            val result = TrackerCommands.insert {
                 it[TrackerCommands.deviceId] = deviceId
                 it[TrackerCommands.type] = type.name
                 it[status] = "PENDING"
@@ -39,6 +42,15 @@ class CommandRepository {
 
             result[TrackerCommands.id]
         }
+
+        logger.info(
+            "Command created: commandId={} deviceId={} type={}",
+            commandId,
+            deviceId,
+            type
+        )
+
+        return commandId
     }
 
     fun getPendingForDevice(deviceId: String): TrackerCommand? {
@@ -72,6 +84,13 @@ class CommandRepository {
                     it[TrackerCommands.deliveredAt] = deliveredAt
                 }
 
+                logger.info(
+                    "Command delivered: commandId={} deviceId={} type={}",
+                    commandId,
+                    command.deviceId,
+                    command.type,
+                )
+
                 command.copy(
                     status = TrackerCommandStatus.DELIVERED,
                     deliveredAt = deliveredAt
@@ -85,8 +104,11 @@ class CommandRepository {
         success: Boolean
     ): Boolean {
         val now = System.currentTimeMillis()
+        var deviceId: String? = null
+        var type: TrackerCommandType? = null
+        var newTrackingMode: String? = null
 
-        return transaction {
+        val acknowledged = transaction {
             val command = TrackerCommands
                 .selectAll()
                 .where { TrackerCommands.id eq commandId }
@@ -94,15 +116,24 @@ class CommandRepository {
                 .singleOrNull()
 
             if (command == null) {
+                logger.warn(
+                    "Command ACK ignored: commandId={} reason=command_not_found",
+                    commandId
+                )
                 return@transaction false
             }
 
             if (command[TrackerCommands.status] != "DELIVERED") {
+                logger.warn(
+                    "Command ACK ignored: commandId={} reason=invalid_status status={}",
+                    commandId,
+                    command[TrackerCommands.status]
+                )
                 return@transaction false
             }
 
-            val deviceId = command[TrackerCommands.deviceId]
-            val type = TrackerCommandType.valueOf(command[TrackerCommands.type])
+            deviceId = command[TrackerCommands.deviceId]
+            type = TrackerCommandType.valueOf(command[TrackerCommands.type])
 
             TrackerCommands.update({ TrackerCommands.id eq commandId }) {
                 it[status] = if (success) "EXECUTED" else "FAILED"
@@ -110,7 +141,7 @@ class CommandRepository {
             }
 
             if (success) {
-                val newTrackingMode = when (type) {
+                newTrackingMode = when (type) {
                     TrackerCommandType.COARSE -> "COARSE"
                     TrackerCommandType.MEDIUM -> "MEDIUM"
                     TrackerCommandType.PRECISE -> "PRECISE"
@@ -124,6 +155,32 @@ class CommandRepository {
 
             true
         }
+
+        if (acknowledged) {
+            if (success) {
+                logger.info(
+                    "Command executed: commandId={} deviceId={} type={}",
+                    commandId,
+                    deviceId,
+                    type,
+                )
+
+                logger.info(
+                    "Tracking mode changed: deviceId={} mode={}",
+                    deviceId,
+                    newTrackingMode,
+                )
+            } else {
+                logger.warn(
+                    "Command failed: commandId={} deviceId={} type={}",
+                    commandId,
+                    deviceId,
+                    type,
+                )
+            }
+        }
+
+        return acknowledged
     }
 
     fun hasActiveStop(deviceId: String): Boolean {

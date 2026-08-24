@@ -5,18 +5,16 @@ import com.stambulo.tracker.tracker.ConnectionStatus
 import com.stambulo.tracker.tracker.Tracker
 import com.stambulo.tracker.tracker.TrackerHeartbeat
 import com.stambulo.tracker.tracker.TrackingMode
-import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.isNull
-import org.jetbrains.exposed.v1.core.less
-import org.jetbrains.exposed.v1.core.neq
-import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
+import org.slf4j.LoggerFactory
 
 class TrackerRepository {
+
+    private val logger = LoggerFactory.getLogger(TrackerRepository::class.java)
 
     fun heartbeat(heartbeat: TrackerHeartbeat) {
         val now = System.currentTimeMillis()
@@ -48,6 +46,13 @@ class TrackerRepository {
                 }
             }
         }
+
+        logger.info(
+            "Tracker heartbeat: deviceId={} batteryLevel={} appVersion={}",
+            heartbeat.deviceId,
+            heartbeat.batteryLevel,
+            heartbeat.appVersion,
+        )
     }
 
     fun findAll(): List<Tracker> {
@@ -86,13 +91,22 @@ class TrackerRepository {
     fun markObserved(deviceId: String): Boolean {
         val now = System.currentTimeMillis()
 
-        return transaction {
+        val observed = transaction {
             val updated = Trackers.update({ Trackers.deviceId eq deviceId }) {
                 it[lastObservedAt] = now
             }
 
             updated > 0
         }
+
+        if (observed) {
+            logger.info(
+                "Tracker observed: deviceId={}",
+                deviceId
+            )
+        }
+
+        return observed
     }
 
     fun findStaleActiveTrackers(

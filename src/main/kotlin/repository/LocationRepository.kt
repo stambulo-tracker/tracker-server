@@ -9,8 +9,11 @@ import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.slf4j.LoggerFactory
 
 class LocationRepository {
+
+    private val logger = LoggerFactory.getLogger(LocationRepository::class.java)
 
     fun findAll(): List<LocationPoint> {
         return transaction {
@@ -39,6 +42,14 @@ class LocationRepository {
                 it[timestamp] = point.timestamp
             }
         }
+
+        logger.info(
+            "Location saved: deviceId={} latitude={} longitude={} accuracy={}",
+            point.deviceId,
+            point.latitude,
+            point.longitude,
+            point.accuracy,
+        )
     }
 
     fun findByDevice(deviceId: String): List<LocationPoint> {
