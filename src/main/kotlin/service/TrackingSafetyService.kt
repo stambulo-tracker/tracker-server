@@ -3,11 +3,15 @@ package com.stambulo.tracker.service
 import com.stambulo.tracker.repository.CommandRepository
 import com.stambulo.tracker.repository.TrackerRepository
 import com.stambulo.tracker.tracker.TrackerCommandType
+import org.slf4j.LoggerFactory
 
 class TrackingSafetyService(
     private val trackerRepository: TrackerRepository,
     private val commandRepository: CommandRepository
 ) {
+
+    private val logger =
+        LoggerFactory.getLogger(TrackingSafetyService::class.java)
 
     fun stopStaleTrackers(): Int {
         val staleTrackers = trackerRepository.findStaleActiveTrackers(
@@ -22,6 +26,12 @@ class TrackingSafetyService(
                     deviceId = tracker.deviceId,
                     type = TrackerCommandType.STOP
                 )
+
+                logger.warn(
+                    "Safety STOP created: deviceId={} reason=not_observed",
+                    tracker.deviceId
+                )
+
                 createdCount++
             }
         }
