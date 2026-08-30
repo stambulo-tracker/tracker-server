@@ -1,0 +1,27 @@
+name: Deploy to LarkBox
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Update repository
+        run: |
+          cd /home/stambulo/tracker-server
+          git fetch origin
+          git reset --hard origin/main
+
+      - name: Deploy
+        run: |
+          cd /home/stambulo/tracker-server
+          docker compose up -d --build
+
+      - name: Health check
+        run: |
+          sleep 5
+          curl --fail https://api.stambulo.com/health
