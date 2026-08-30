@@ -10,9 +10,8 @@ ktor:
       - com.stambulo.tracker.config.SafetySchedulerKt.configureSafetyScheduler
 
 database:
-  jdbcUrl: "jdbc:postgresql://localhost:5432/tracker"
+  jdbcUrl: ${DB_URL}
   driverClassName: "org.postgresql.Driver"
-  username: "tracker"
-  password: "tracker"
+  username: ${DB_USER}
+  password: ${DB_PASSWORD}
   maximumPoolSize: 10
-
