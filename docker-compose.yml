@@ -9,11 +9,24 @@ services:
       POSTGRES_USER: tracker
       POSTGRES_PASSWORD: tracker
 
-    ports:
-      - "5432:5432"
-
     volumes:
       - tracker_postgres_data:/var/lib/postgresql/data
+
+  tracker-server:
+    build: .
+    container_name: tracker-server
+    restart: unless-stopped
+
+    depends_on:
+      - postgres
+
+    ports:
+      - "8080:8080"
+
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/tracker
+      DB_USER: tracker
+      DB_PASSWORD: tracker
 
 volumes:
   tracker_postgres_data:
