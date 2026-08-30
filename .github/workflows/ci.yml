@@ -10,6 +10,11 @@ jobs:
     name: tests
     runs-on: ubuntu-latest
 
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/tracker
+      DB_USER: tracker
+      DB_PASSWORD: tracker
+
     services:
       postgres:
         image: postgres:17
