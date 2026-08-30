@@ -5,7 +5,6 @@ import com.stambulo.tracker.model.LocationPoint
 import com.stambulo.tracker.repository.CommandRepository
 import com.stambulo.tracker.repository.LocationRepository
 import com.stambulo.tracker.repository.TrackerRepository
-import com.stambulo.tracker.service.TrackingSafetyService
 import com.stambulo.tracker.tracker.CommandAck
 import com.stambulo.tracker.tracker.TrackerCommandType
 import com.stambulo.tracker.tracker.TrackerHeartbeat
