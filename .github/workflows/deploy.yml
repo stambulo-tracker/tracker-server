@@ -14,6 +14,7 @@ jobs:
         run: |
           cd /home/stambulo/tracker-server
           git fetch origin
+          git checkout main
           git reset --hard origin/main
 
       - name: Deploy
