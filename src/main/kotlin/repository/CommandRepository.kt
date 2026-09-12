@@ -19,16 +19,13 @@ class CommandRepository {
 
     private val logger = LoggerFactory.getLogger(CommandRepository::class.java)
 
-    fun create(
-        deviceId: String,
-        type: TrackerCommandType
-    ): Long {
+    fun create(deviceId: String, type: TrackerCommandType): Long {
         val now = System.currentTimeMillis()
 
         val commandId = transaction {
             TrackerCommands.update(where = {
                 (TrackerCommands.deviceId eq deviceId) and
-                        (TrackerCommands.status eq "PENDING")
+                        ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
             }) {
                 it[status] = "SUPERSEDED"
             }
@@ -59,7 +56,7 @@ class CommandRepository {
                 .selectAll()
                 .where {
                     (TrackerCommands.deviceId eq deviceId) and
-                            (TrackerCommands.status eq "PENDING")
+                            ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
                 }
                 .orderBy(TrackerCommands.createdAt to SortOrder.DESC)
                 .limit(1)
