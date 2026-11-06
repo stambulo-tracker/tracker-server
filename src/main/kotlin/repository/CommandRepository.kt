@@ -23,11 +23,13 @@ class CommandRepository {
         val now = System.currentTimeMillis()
 
         val commandId = transaction {
+            lockDeviceForCurrentTransaction(deviceId)
             TrackerCommands.update(where = {
                 (TrackerCommands.deviceId eq deviceId) and
                         ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
             }) {
                 it[status] = "SUPERSEDED"
+                it[completedAt] = now
             }
 
             val result = TrackerCommands.insert {
@@ -68,7 +70,8 @@ class CommandRepository {
                         status = TrackerCommandStatus.valueOf(row[TrackerCommands.status]),
                         createdAt = row[TrackerCommands.createdAt],
                         deliveredAt = row[TrackerCommands.deliveredAt],
-                        executedAt = row[TrackerCommands.executedAt]
+                        executedAt = row[TrackerCommands.executedAt],
+                        completedAt = row[TrackerCommands.completedAt]
                     )
                 }
                 .singleOrNull()
@@ -129,12 +132,15 @@ class CommandRepository {
                 return@transaction false
             }
 
-            deviceId = command[TrackerCommands.deviceId]
+            val commandDeviceId = command[TrackerCommands.deviceId]
+            deviceId = commandDeviceId
             type = TrackerCommandType.valueOf(command[TrackerCommands.type])
+            lockDeviceForCurrentTransaction(commandDeviceId)
 
             TrackerCommands.update({ TrackerCommands.id eq commandId }) {
                 it[status] = if (success) "EXECUTED" else "FAILED"
                 it[executedAt] = now
+                it[completedAt] = now
             }
 
             if (success) {

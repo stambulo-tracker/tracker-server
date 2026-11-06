@@ -10,7 +10,8 @@ data class TrackerCommand(
     val status: TrackerCommandStatus = TrackerCommandStatus.PENDING,
     val createdAt: Long,
     val deliveredAt: Long? = null,
-    val executedAt: Long? = null
+    val executedAt: Long? = null,
+    val completedAt: Long? = null
 )
 
 @Serializable

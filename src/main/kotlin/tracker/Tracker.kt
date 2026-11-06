@@ -10,6 +10,7 @@ data class Tracker(
     val connectionStatus: ConnectionStatus = ConnectionStatus.OFFLINE,
     val lastSeenAt: Long? = null,
     val lastObservedAt: Long? = null,
+    val lastLocationAt: Long? = null,
     val batteryLevel: Int? = null,
     val appVersion: String? = null
 )

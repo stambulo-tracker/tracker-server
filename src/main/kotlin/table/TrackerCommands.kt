@@ -19,5 +19,7 @@ object TrackerCommands : Table("tracker_commands") {
 
     val executedAt = long("executed_at").nullable()
 
+    val completedAt = long("completed_at").nullable()
+
     override val primaryKey = PrimaryKey(id)
 }

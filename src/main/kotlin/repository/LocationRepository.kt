@@ -2,6 +2,7 @@ package com.stambulo.tracker.repository
 
 import com.stambulo.tracker.model.LocationPoint
 import com.stambulo.tracker.table.LocationPoints
+import com.stambulo.tracker.table.Trackers
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
@@ -34,6 +35,13 @@ class LocationRepository {
 
     fun save(point: LocationPoint) {
         transaction {
+            lockDeviceForCurrentTransaction(point.deviceId)
+            val trackerExists = Trackers
+                .selectAll()
+                .where { Trackers.deviceId eq point.deviceId }
+                .limit(1)
+                .any()
+            if (!trackerExists) return@transaction
             LocationPoints.insert {
                 it[deviceId] = point.deviceId
                 it[latitude] = point.latitude
