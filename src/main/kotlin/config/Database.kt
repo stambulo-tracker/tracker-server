@@ -1,3 +1,4 @@
+
 package com.stambulo.tracker.config
 
 import com.stambulo.tracker.table.LocationPoints
@@ -6,6 +7,8 @@ import com.stambulo.tracker.table.Trackers
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.server.application.*
+import org.flywaydb.core.Flyway
+import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
@@ -31,6 +34,18 @@ fun Application.configureDatabase() {
     transaction {
         SchemaUtils.create(LocationPoints, Trackers, TrackerCommands)
     }
+
+    val flywayConfig = Flyway.configure()
+        .dataSource(dataSource)
+        .baselineOnMigrate(true)
+        .baselineVersion("0")
+
+    flywayConfig
+        .getPluginRegister()
+        .getPlugin(PostgreSQLConfigurationExtension::class.java)
+        .setTransactionalLock(false)
+
+    flywayConfig.load().migrate()
 }
 
 fun isDatabaseHealthy(): Boolean {

@@ -6,8 +6,10 @@ import com.stambulo.tracker.tracker.Tracker
 import com.stambulo.tracker.tracker.TrackerHeartbeat
 import com.stambulo.tracker.tracker.TrackingMode
 import org.jetbrains.exposed.v1.core.*
+import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import org.slf4j.LoggerFactory
@@ -20,6 +22,7 @@ class TrackerRepository {
         val now = System.currentTimeMillis()
 
         transaction {
+            lockDeviceForCurrentTransaction(heartbeat.deviceId)
             val exists = Trackers
                 .selectAll()
                 .where { Trackers.deviceId eq heartbeat.deviceId }
@@ -57,20 +60,48 @@ class TrackerRepository {
 
     fun findAll(): List<Tracker> {
         return transaction {
-            Trackers
-                .selectAll()
-                .map { row ->
+            TransactionManager.current().exec(
+                """
+                SELECT
+                    t.device_id,
+                    t.name,
+                    t.tracking_mode,
+                    t.last_seen_at,
+                    t.last_observed_at,
+                    t.battery_level,
+                    t.app_version,
+                    latest.timestamp AS last_location_at
+                FROM trackers t
+                LEFT JOIN LATERAL (
+                    SELECT lp.timestamp
+                    FROM location_points lp
+                    WHERE lp.device_id = t.device_id
+                    ORDER BY lp.timestamp DESC
+                    LIMIT 1
+                ) latest ON TRUE
+                """.trimIndent(),
+                emptyList(),
+                StatementType.SELECT
+            ) { resultSet ->
+                buildList {
+                    while (resultSet.next()) {
+                        val lastSeenAt = resultSet.getLongOrNull("last_seen_at")
+                        add(
                     Tracker(
-                        deviceId = row[Trackers.deviceId],
-                        name = row[Trackers.name],
-                        trackingMode = TrackingMode.valueOf(row[Trackers.trackingMode]),
-                        connectionStatus = resolveConnectionStatus(row[Trackers.lastSeenAt]),
-                        lastSeenAt = row[Trackers.lastSeenAt],
-                        lastObservedAt = row[Trackers.lastObservedAt],
-                        batteryLevel = row[Trackers.batteryLevel],
-                        appVersion = row[Trackers.appVersion]
+                        deviceId = resultSet.getString("device_id"),
+                        name = resultSet.getString("name"),
+                        trackingMode = TrackingMode.valueOf(resultSet.getString("tracking_mode")),
+                        connectionStatus = resolveConnectionStatus(lastSeenAt),
+                        lastSeenAt = lastSeenAt,
+                        lastObservedAt = resultSet.getLongOrNull("last_observed_at"),
+                        lastLocationAt = resultSet.getLongOrNull("last_location_at"),
+                        batteryLevel = resultSet.getIntOrNull("battery_level"),
+                        appVersion = resultSet.getString("app_version")
                     )
+                        )
+                    }
                 }
+            } ?: emptyList()
         }
     }
 
@@ -92,6 +123,7 @@ class TrackerRepository {
         val now = System.currentTimeMillis()
 
         val observed = transaction {
+            lockDeviceForCurrentTransaction(deviceId)
             val updated = Trackers.update({ Trackers.deviceId eq deviceId }) {
                 it[lastObservedAt] = now
             }
@@ -117,10 +149,7 @@ class TrackerRepository {
         return transaction {
             Trackers
                 .selectAll()
-                .where {
-                    (Trackers.lastObservedAt.isNull() or (Trackers.lastObservedAt less threshold)) and
-                            (Trackers.trackingMode neq "IDLE")
-                }
+                .where { staleActiveTracker(threshold) }
                 .map { row ->
                     Tracker(
                         deviceId = row[Trackers.deviceId],
@@ -136,3 +165,13 @@ class TrackerRepository {
         }
     }
 }
+
+private fun java.sql.ResultSet.getLongOrNull(column: String): Long? =
+    getLong(column).let { if (wasNull()) null else it }
+
+private fun java.sql.ResultSet.getIntOrNull(column: String): Int? =
+    getInt(column).let { if (wasNull()) null else it }
+
+internal fun staleActiveTracker(threshold: Long): Op<Boolean> =
+    (Trackers.lastObservedAt.isNull() or (Trackers.lastObservedAt less threshold)) and
+        (Trackers.trackingMode neq "IDLE")

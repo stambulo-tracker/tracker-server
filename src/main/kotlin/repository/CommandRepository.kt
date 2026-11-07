@@ -10,6 +10,7 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
@@ -20,24 +21,12 @@ class CommandRepository {
     private val logger = LoggerFactory.getLogger(CommandRepository::class.java)
 
     fun create(deviceId: String, type: TrackerCommandType): Long {
-        val now = System.currentTimeMillis()
-
         val commandId = transaction {
-            TrackerCommands.update(where = {
-                (TrackerCommands.deviceId eq deviceId) and
-                        ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
-            }) {
-                it[status] = "SUPERSEDED"
+            lockDeviceForCurrentTransaction(deviceId)
+            if (!Trackers.selectAll().where { Trackers.deviceId eq deviceId }.any()) {
+                throw CommandTrackerNotFoundException(deviceId)
             }
-
-            val result = TrackerCommands.insert {
-                it[TrackerCommands.deviceId] = deviceId
-                it[TrackerCommands.type] = type.name
-                it[status] = "PENDING"
-                it[createdAt] = now
-            }
-
-            result[TrackerCommands.id]
+            insertCommand(deviceId, type)
         }
 
         logger.info(
@@ -50,8 +39,43 @@ class CommandRepository {
         return commandId
     }
 
+    internal fun createSafetyStopIfStale(deviceId: String, olderThanMillis: Long): Boolean {
+        return transaction {
+            lockDeviceForCurrentTransaction(deviceId)
+            val threshold = System.currentTimeMillis() - olderThanMillis
+            val stillStale = Trackers.selectAll().where {
+                (Trackers.deviceId eq deviceId) and staleActiveTracker(threshold)
+            }.any()
+            if (!stillStale || hasActiveStopInTransaction(deviceId)) return@transaction false
+
+            insertCommand(deviceId, TrackerCommandType.STOP)
+            true
+        }
+    }
+
+    private fun insertCommand(deviceId: String, type: TrackerCommandType): Long {
+        val now = System.currentTimeMillis()
+        TrackerCommands.update(where = {
+            (TrackerCommands.deviceId eq deviceId) and
+                    ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
+        }) {
+            it[status] = "SUPERSEDED"
+            it[completedAt] = now
+        }
+
+        val result = TrackerCommands.insert {
+            it[TrackerCommands.deviceId] = deviceId
+            it[TrackerCommands.type] = type.name
+            it[status] = "PENDING"
+            it[createdAt] = now
+        }
+
+        return result[TrackerCommands.id]
+    }
+
     fun getPendingForDevice(deviceId: String): TrackerCommand? {
         return transaction {
+            lockDeviceForCurrentTransaction(deviceId)
             val command = TrackerCommands
                 .selectAll()
                 .where {
@@ -68,7 +92,8 @@ class CommandRepository {
                         status = TrackerCommandStatus.valueOf(row[TrackerCommands.status]),
                         createdAt = row[TrackerCommands.createdAt],
                         deliveredAt = row[TrackerCommands.deliveredAt],
-                        executedAt = row[TrackerCommands.executedAt]
+                        executedAt = row[TrackerCommands.executedAt],
+                        completedAt = row[TrackerCommands.completedAt]
                     )
                 }
                 .singleOrNull()
@@ -100,17 +125,22 @@ class CommandRepository {
         commandId: Long,
         success: Boolean
     ): Boolean {
-        val now = System.currentTimeMillis()
         var deviceId: String? = null
         var type: TrackerCommandType? = null
         var newTrackingMode: String? = null
 
         val acknowledged = transaction {
-            val command = TrackerCommands
-                .selectAll()
+            // Identify the device without locking the row, then read state under its lock.
+            val commandDeviceId = TrackerCommands.select(TrackerCommands.deviceId)
                 .where { TrackerCommands.id eq commandId }
-                .limit(1)
                 .singleOrNull()
+                ?.get(TrackerCommands.deviceId)
+            val command = commandDeviceId?.let {
+                lockDeviceForCurrentTransaction(it)
+                TrackerCommands.selectAll()
+                    .where { TrackerCommands.id eq commandId }
+                    .singleOrNull()
+            }
 
             if (command == null) {
                 logger.warn(
@@ -129,12 +159,15 @@ class CommandRepository {
                 return@transaction false
             }
 
-            deviceId = command[TrackerCommands.deviceId]
+            val acknowledgedDeviceId = command[TrackerCommands.deviceId]
+            deviceId = acknowledgedDeviceId
             type = TrackerCommandType.valueOf(command[TrackerCommands.type])
+            val now = System.currentTimeMillis()
 
             TrackerCommands.update({ TrackerCommands.id eq commandId }) {
                 it[status] = if (success) "EXECUTED" else "FAILED"
                 it[executedAt] = now
+                it[completedAt] = now
             }
 
             if (success) {
@@ -145,7 +178,7 @@ class CommandRepository {
                     TrackerCommandType.STOP -> "IDLE"
                 }
 
-                Trackers.update({ Trackers.deviceId eq deviceId }) {
+                Trackers.update({ Trackers.deviceId eq acknowledgedDeviceId }) {
                     it[trackingMode] = newTrackingMode
                 }
             }
@@ -180,16 +213,18 @@ class CommandRepository {
         return acknowledged
     }
 
-    fun hasActiveStop(deviceId: String): Boolean {
-        return transaction {
-            TrackerCommands
-                .selectAll()
-                .where {
-                    (TrackerCommands.deviceId eq deviceId) and (TrackerCommands.type eq "STOP") and
-                            ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
-                }
-                .limit(1)
-                .any()
-        }
-    }
+    fun hasActiveStop(deviceId: String): Boolean =
+        transaction { hasActiveStopInTransaction(deviceId) }
+
+    private fun hasActiveStopInTransaction(deviceId: String): Boolean =
+        TrackerCommands.selectAll()
+            .where {
+                (TrackerCommands.deviceId eq deviceId) and (TrackerCommands.type eq "STOP") and
+                    ((TrackerCommands.status eq "PENDING") or (TrackerCommands.status eq "DELIVERED"))
+            }
+            .limit(1)
+            .any()
 }
+
+internal class CommandTrackerNotFoundException(deviceId: String) :
+    NoSuchElementException("Tracker not found: $deviceId")
