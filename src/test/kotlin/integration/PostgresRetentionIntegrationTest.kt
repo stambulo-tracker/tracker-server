@@ -1,5 +1,7 @@
 package com.stambulo.tracker.integration
 
+import com.stambulo.tracker.configureRouting
+import com.stambulo.tracker.model.LocationPoint
 import com.stambulo.tracker.repository.CommandRepository
 import com.stambulo.tracker.repository.CommandTrackerNotFoundException
 import com.stambulo.tracker.repository.deviceLockKey
@@ -15,10 +17,15 @@ import com.stambulo.tracker.tracker.TrackerCommandType
 import com.stambulo.tracker.tracker.TrackerHeartbeat
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import io.ktor.client.request.delete
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.testing.testApplication
 import org.flywaydb.core.Flyway
 import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
@@ -97,6 +104,37 @@ class PostgresRetentionIntegrationTest {
     }
 
     @Test
+    fun `delete removes dependencies and preserves another device`() {
+        insertTracker("race", cutoff)
+        insertPoint("race", 1)
+        insertCommand("race", "PENDING", null)
+        insertTracker("other", cutoff)
+        insertPoint("other", 1)
+        insertCommand("other", "EXECUTED", 1)
+        TrackerRepository().delete("race")
+        TrackerRepository().delete("race")
+        assertEquals(1, count("trackers"))
+        assertEquals(1, count("location_points"))
+        assertEquals(1, count("tracker_commands"))
+        assertEquals("other", TrackerRepository().findAll().single().deviceId)
+    }
+
+    @Test
+    fun `delete waits for device lock and removes preceding writes`() {
+        insertTracker("race", cutoff)
+        runBehindDeviceLock(
+            operation = { TrackerRepository().delete("race") },
+            beforeUnlock = {
+                executeUpdate("INSERT INTO location_points(device_id, latitude, longitude, timestamp) VALUES ('race', 1, 1, 1)")
+                executeUpdate("INSERT INTO tracker_commands(device_id, type, status, created_at) VALUES ('race', 'STOP', 'PENDING', 1)")
+            },
+        )
+        assertEquals(0, count("trackers"))
+        assertEquals(0, count("location_points"))
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
     fun `trackers list returns null one and latest location timestamps without N plus one`() {
         insertTracker("none", cutoff)
         insertTracker("one", cutoff)
@@ -155,25 +193,110 @@ class PostgresRetentionIntegrationTest {
     }
 
     @Test
-    fun `concurrent heartbeat survives retention and concurrent location leaves no orphan`() {
-        insertTracker("race", cutoff - 1)
-        val repository = RetentionRepository(dataSource)
-        val executor = Executors.newFixedThreadPool(2)
-        try {
-            val retention = executor.submit(Callable { repository.deleteTrackersBatch(cutoff, 10) })
-            val heartbeat = executor.submit(Callable { TrackerRepository().heartbeat(TrackerHeartbeat("race", "Race")) })
-            retention.get()
-            heartbeat.get()
-            assertEquals(1, count("trackers"))
+    fun `retention rechecks last seen after a concurrent heartbeat`() {
+        insertTracker("race", 1)
+        val staleBefore = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1)
+        val deleted = runBehindDeviceLock(
+            operation = { RetentionRepository(dataSource).deleteTrackersBatch(staleBefore, 10) },
+            beforeUnlock = { TrackerRepository().heartbeat(TrackerHeartbeat("race", "Refreshed")) },
+        )
 
-            val remove = executor.submit(Callable { repository.deleteTrackersBatch(now.toEpochMilli() + 1, 10) })
-            val location = executor.submit(Callable { LocationRepository().save(com.stambulo.tracker.model.LocationPoint("race", 1.0, 1.0, timestamp = now.toEpochMilli())) })
-            remove.get()
-            location.get()
-            assertFalse(orphanLocationsExist())
-        } finally {
-            executor.shutdownNow()
+        assertEquals(0L, deleted.trackers)
+        assertEquals("Refreshed", TrackerRepository().findAll().single().name)
+    }
+
+    @Test
+    fun `delete endpoint returns no content on first and repeated requests`() = testApplication {
+        insertTracker("race", cutoff)
+        insertPoint("race", 1)
+        insertCommand("race", "PENDING", null)
+        application { configureRouting() }
+
+        repeat(2) {
+            val response = client.delete("/trackers/race")
+            assertEquals(HttpStatusCode.NoContent, response.status)
+            assertEquals("", response.bodyAsText())
         }
+
+        assertEquals(0, count("trackers"))
+        assertEquals(0, count("location_points"))
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
+    fun `heartbeat waiting behind delete registers the tracker again`() {
+        insertTracker("race", cutoff)
+        insertPoint("race", 1)
+        insertCommand("race", "PENDING", null)
+        val trackers = TrackerRepository()
+
+        runBehindDeviceLock(
+            operation = { trackers.heartbeat(TrackerHeartbeat("race", "Recreated")) },
+            beforeUnlock = { trackers.delete("race") },
+        )
+
+        assertEquals("Recreated", trackers.findAll().single().name)
+        assertEquals(0, count("location_points"))
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
+    fun `location waiting behind delete cannot leave an orphan`() {
+        insertTracker("race", cutoff)
+        runBehindDeviceLock(
+            operation = { LocationRepository().save(LocationPoint("race", 1.0, 1.0, timestamp = 1)) },
+            beforeUnlock = { TrackerRepository().delete("race") },
+        )
+        assertEquals(0, count("trackers"))
+        assertEquals(0, count("location_points"))
+    }
+
+    @Test
+    fun `command creation waiting behind delete rejects the missing tracker`() {
+        insertTracker("race", cutoff)
+        runBehindDeviceLock(
+            operation = {
+                assertFailsWith<CommandTrackerNotFoundException> {
+                    CommandRepository().create("race", TrackerCommandType.STOP)
+                }
+            },
+            beforeUnlock = { TrackerRepository().delete("race") },
+        )
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
+    fun `poll waiting behind delete cannot deliver a deleted command`() {
+        insertTracker("race", cutoff)
+        val commands = CommandRepository()
+        commands.create("race", TrackerCommandType.STOP)
+
+        assertNull(runBehindDeviceLock(
+            operation = { commands.getPendingForDevice("race") },
+            beforeUnlock = { TrackerRepository().delete("race") },
+        ))
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
+    fun `ack waiting behind delete cannot update a recreated tracker`() {
+        insertTracker("race", cutoff)
+        val commands = CommandRepository()
+        val id = commands.create("race", TrackerCommandType.PRECISE)
+        assertEquals(id, commands.getPendingForDevice("race")?.id)
+        val trackers = TrackerRepository()
+
+        val acknowledged = runBehindDeviceLock(
+            operation = { commands.acknowledge(id, success = true) },
+            beforeUnlock = {
+                trackers.delete("race")
+                trackers.heartbeat(TrackerHeartbeat("race", "Recreated"))
+            },
+        )
+
+        assertFalse(acknowledged)
+        assertEquals("IDLE", trackers.findAll().single().trackingMode.name)
+        assertEquals(0, count("tracker_commands"))
     }
 
     @Test
@@ -296,39 +419,34 @@ class PostgresRetentionIntegrationTest {
     ): T {
         val executor = Executors.newSingleThreadExecutor()
         try {
-            dataSource.connection.use { blocker ->
-                blocker.autoCommit = false
-                try {
-                    blocker.prepareStatement("SELECT pg_advisory_xact_lock(?)").use {
-                        it.setLong(1, deviceLockKey("race"))
-                        it.execute()
-                    }
-                    val blockerPid = blocker.unwrap(org.postgresql.PGConnection::class.java).backendPID
-                    val result = executor.submit(Callable { operation() })
-                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                    dataSource.connection.use { observer ->
-                        observer.createStatement().use { statement ->
-                            while (true) {
-                                check(!result.isDone) { "Operation finished without waiting for the device lock" }
-                                val waiting = statement.executeQuery(
-                                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
-                                        "WHERE wait_event = 'advisory' AND " +
-                                        "$blockerPid " +
-                                        "= ANY(pg_blocking_pids(pid)))"
-                                ).use { it.next(); it.getBoolean(1) }
-                                if (waiting) break
-                                check(System.nanoTime() < deadline) { "Operation did not wait for the device lock" }
-                                Thread.sleep(10)
-                            }
+            val result = transaction {
+                val blocker = TransactionManager.current().connection.connection as Connection
+                blocker.prepareStatement("SELECT pg_advisory_xact_lock(?)").use {
+                    it.setLong(1, deviceLockKey("race"))
+                    it.execute()
+                }
+                val blockerPid = blocker.unwrap(org.postgresql.PGConnection::class.java).backendPID
+                val result = executor.submit(Callable { operation() })
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                dataSource.connection.use { observer ->
+                    observer.createStatement().use { statement ->
+                        while (true) {
+                            check(!result.isDone) { "Operation finished without waiting for the device lock" }
+                            val waiting = statement.executeQuery(
+                                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+                                    "WHERE wait_event = 'advisory' AND " +
+                                    "$blockerPid = ANY(pg_blocking_pids(pid)))"
+                            ).use { it.next(); it.getBoolean(1) }
+                            if (waiting) break
+                            check(System.nanoTime() < deadline) { "Operation did not wait for the device lock" }
+                            Thread.sleep(10)
                         }
                     }
-                    blocker.beforeUnlock()
-                    blocker.commit()
-                    return result.get(10, TimeUnit.SECONDS)
-                } finally {
-                    blocker.rollback()
                 }
+                blocker.beforeUnlock()
+                result
             }
+            return result.get(10, TimeUnit.SECONDS)
         } finally {
             executor.shutdownNow()
         }
@@ -371,12 +489,6 @@ class PostgresRetentionIntegrationTest {
     private fun commandExists(status: String): Boolean = dataSource.connection.use { connection ->
         connection.prepareStatement("SELECT 1 FROM tracker_commands WHERE status = ?").use { statement ->
             statement.setString(1, status); statement.executeQuery().use { it.next() }
-        }
-    }
-
-    private fun orphanLocationsExist(): Boolean = dataSource.connection.use { connection ->
-        connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT 1 FROM location_points l LEFT JOIN trackers t ON t.device_id = l.device_id WHERE t.device_id IS NULL").use { it.next() }
         }
     }
 }

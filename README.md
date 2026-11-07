@@ -35,3 +35,7 @@ If the server starts successfully, you'll see the following output:
 2024-12-04 14:32:45.584 [main] INFO  Application - Application started in 0.303 seconds.
 2024-12-04 14:32:45.682 [main] INFO  Application - Responding at http://0.0.0.0:8080
 ```
+
+## Delete a tracker
+
+`DELETE /trackers/{deviceId}` atomically deletes the tracker, its locations and all commands. It returns `204 No Content` even if the tracker is absent. Like existing tracker management routes, it has no application-level authorization. A later heartbeat can register the device again; clients should explain this when requesting confirmation.

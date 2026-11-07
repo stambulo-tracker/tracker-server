@@ -1,12 +1,15 @@
 package com.stambulo.tracker.repository
 
 import com.stambulo.tracker.table.Trackers
+import com.stambulo.tracker.table.LocationPoints
+import com.stambulo.tracker.table.TrackerCommands
 import com.stambulo.tracker.tracker.ConnectionStatus
 import com.stambulo.tracker.tracker.Tracker
 import com.stambulo.tracker.tracker.TrackerHeartbeat
 import com.stambulo.tracker.tracker.TrackingMode
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.core.statements.StatementType
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
@@ -17,6 +20,15 @@ import org.slf4j.LoggerFactory
 class TrackerRepository {
 
     private val logger = LoggerFactory.getLogger(TrackerRepository::class.java)
+
+    fun delete(deviceId: String) {
+        transaction {
+            lockDeviceForCurrentTransaction(deviceId)
+            LocationPoints.deleteWhere { LocationPoints.deviceId eq deviceId }
+            TrackerCommands.deleteWhere { TrackerCommands.deviceId eq deviceId }
+            Trackers.deleteWhere { Trackers.deviceId eq deviceId }
+        }
+    }
 
     fun heartbeat(heartbeat: TrackerHeartbeat) {
         val now = System.currentTimeMillis()

@@ -99,6 +99,13 @@ fun Application.configureRouting() {
             call.respond(trackers)
         }
 
+        delete("/trackers/{deviceId}") {
+            val deviceId = call.parameters["deviceId"]
+                ?: return@delete call.respond(HttpStatusCode.BadRequest)
+            trackerRepository.delete(deviceId)
+            call.respond(HttpStatusCode.NoContent)
+        }
+
         post("/trackers/{deviceId}/command/{type}") {
             val deviceId = call.parameters["deviceId"]
             val typeValue = call.parameters["type"]
