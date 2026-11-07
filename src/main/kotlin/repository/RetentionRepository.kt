@@ -47,6 +47,7 @@ class RetentionRepository(
                     WHERE timestamp < ?
                     ORDER BY id
                     LIMIT ?
+                    FOR UPDATE SKIP LOCKED
                 )
                 """.trimIndent(),
             ).use { statement ->
@@ -68,6 +69,7 @@ class RetentionRepository(
                       AND completed_at < ?
                     ORDER BY id
                     LIMIT ?
+                    FOR UPDATE SKIP LOCKED
                 )
                 """.trimIndent(),
             ).use { statement ->
@@ -107,7 +109,7 @@ class RetentionRepository(
 
                 // All writers use advisory lock first and then touch Tracker rows.
                 // Keep this exact order to avoid deadlocks with heartbeat/commands/locations.
-                candidates.sorted().forEach { connection.lockDevice(it) }
+                candidates.map(::deviceLockKey).distinct().sorted().forEach { connection.lockDevice(it) }
                 val candidatePlaceholders = candidates.joinToString(",") { "?" }
                 val deviceIds = connection.prepareStatement(
                     """
@@ -151,9 +153,9 @@ class RetentionRepository(
             }
         }
 
-    private fun Connection.lockDevice(deviceId: String) {
+    private fun Connection.lockDevice(key: Long) {
         prepareStatement("SELECT pg_advisory_xact_lock(?)").use { statement ->
-            statement.setLong(1, deviceId.hashCode().toLong())
+            statement.setLong(1, key)
             statement.execute()
         }
     }

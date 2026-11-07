@@ -3,6 +3,7 @@ package com.stambulo.tracker
 import com.stambulo.tracker.config.isDatabaseHealthy
 import com.stambulo.tracker.model.LocationPoint
 import com.stambulo.tracker.repository.CommandRepository
+import com.stambulo.tracker.repository.CommandTrackerNotFoundException
 import com.stambulo.tracker.repository.LocationRepository
 import com.stambulo.tracker.repository.TrackerRepository
 import com.stambulo.tracker.tracker.CommandAck
@@ -120,7 +121,12 @@ fun Application.configureRouting() {
                 return@post
             }
 
-            val commandId = commandRepository.create(deviceId = deviceId, type = type)
+            val commandId = try {
+                commandRepository.create(deviceId = deviceId, type = type)
+            } catch (_: CommandTrackerNotFoundException) {
+                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Tracker not found"))
+                return@post
+            }
 
             call.respond(
                 HttpStatusCode.Created,

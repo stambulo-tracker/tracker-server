@@ -149,10 +149,7 @@ class TrackerRepository {
         return transaction {
             Trackers
                 .selectAll()
-                .where {
-                    (Trackers.lastObservedAt.isNull() or (Trackers.lastObservedAt less threshold)) and
-                            (Trackers.trackingMode neq "IDLE")
-                }
+                .where { staleActiveTracker(threshold) }
                 .map { row ->
                     Tracker(
                         deviceId = row[Trackers.deviceId],
@@ -174,3 +171,7 @@ private fun java.sql.ResultSet.getLongOrNull(column: String): Long? =
 
 private fun java.sql.ResultSet.getIntOrNull(column: String): Int? =
     getInt(column).let { if (wasNull()) null else it }
+
+internal fun staleActiveTracker(threshold: Long): Op<Boolean> =
+    (Trackers.lastObservedAt.isNull() or (Trackers.lastObservedAt less threshold)) and
+        (Trackers.trackingMode neq "IDLE")

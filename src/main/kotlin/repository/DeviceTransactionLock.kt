@@ -12,7 +12,9 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 internal fun lockDeviceForCurrentTransaction(deviceId: String) {
     TransactionManager.current().exec(
         "SELECT pg_advisory_xact_lock(?)",
-        listOf(LongColumnType() to deviceId.hashCode().toLong()),
+        listOf(LongColumnType() to deviceLockKey(deviceId)),
         StatementType.SELECT
     ) { }
 }
+
+internal fun deviceLockKey(deviceId: String): Long = deviceId.hashCode().toLong()

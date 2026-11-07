@@ -1,5 +1,8 @@
 package com.stambulo.tracker.integration
 
+import com.stambulo.tracker.repository.CommandRepository
+import com.stambulo.tracker.repository.CommandTrackerNotFoundException
+import com.stambulo.tracker.repository.deviceLockKey
 import com.stambulo.tracker.repository.LocationRepository
 import com.stambulo.tracker.repository.RetentionRepository
 import com.stambulo.tracker.repository.TrackerRepository
@@ -8,6 +11,7 @@ import com.stambulo.tracker.service.RetentionSettings
 import com.stambulo.tracker.table.LocationPoints
 import com.stambulo.tracker.table.TrackerCommands
 import com.stambulo.tracker.table.Trackers
+import com.stambulo.tracker.tracker.TrackerCommandType
 import com.stambulo.tracker.tracker.TrackerHeartbeat
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
@@ -22,17 +26,20 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.testcontainers.containers.PostgreSQLContainer
+import java.sql.Connection
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.lang.reflect.Proxy
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -78,7 +85,7 @@ class PostgresRetentionIntegrationTest {
 
     @AfterAll
     fun stopDatabase() {
-        dataSource.close()
+        if (::dataSource.isInitialized) dataSource.close()
         postgres.stop()
     }
 
@@ -178,6 +185,157 @@ class PostgresRetentionIntegrationTest {
             }
         }
         assertTrue(exists)
+    }
+
+    @Test
+    fun `create rechecks tracker after concurrent deletion`() {
+        insertTracker("race", cutoff - 1)
+        val commands = CommandRepository()
+
+        val rejected = runBehindDeviceLock(
+            operation = {
+                assertFailsWith<CommandTrackerNotFoundException> {
+                    commands.create("race", TrackerCommandType.PRECISE)
+                }
+            },
+            beforeUnlock = { executeUpdate("DELETE FROM trackers WHERE device_id = 'race'") },
+        )
+
+        assertNotNull(rejected)
+        assertEquals(0, count("tracker_commands"))
+    }
+
+    @Test
+    fun `poll selects replacement after concurrent supersession`() {
+        insertTracker("race", cutoff)
+        val commands = CommandRepository()
+        val previous = commands.create("race", TrackerCommandType.PRECISE)
+
+        val delivered = runBehindDeviceLock(
+            operation = { commands.getPendingForDevice("race") },
+            beforeUnlock = {
+                executeUpdate("UPDATE tracker_commands SET status = 'SUPERSEDED' WHERE id = $previous")
+                executeUpdate(
+                    "INSERT INTO tracker_commands(device_id, type, status, created_at) " +
+                        "VALUES ('race', 'STOP', 'PENDING', 0)"
+                )
+            },
+        )
+
+        assertEquals(TrackerCommandType.STOP, delivered?.type)
+        assertTrue(commandExists("SUPERSEDED"))
+        assertTrue(commandExists("DELIVERED"))
+    }
+
+    @Test
+    fun `ack ignores command superseded while waiting for device lock`() {
+        insertTracker("race", cutoff)
+        val commands = CommandRepository()
+        val id = commands.create("race", TrackerCommandType.PRECISE)
+        assertEquals(id, commands.getPendingForDevice("race")?.id)
+
+        val acknowledged = runBehindDeviceLock(
+            operation = { commands.acknowledge(id, success = true) },
+            beforeUnlock = {
+                executeUpdate("UPDATE tracker_commands SET status = 'SUPERSEDED' WHERE id = $id")
+            },
+        )
+
+        assertFalse(acknowledged)
+        assertTrue(commandExists("SUPERSEDED"))
+        assertEquals("IDLE", TrackerRepository().findAll().single().trackingMode.name)
+    }
+
+    @Test
+    fun `ack accepts command delivered while waiting for device lock`() {
+        insertTracker("race", cutoff)
+        val commands = CommandRepository()
+        val id = commands.create("race", TrackerCommandType.PRECISE)
+
+        val acknowledged = runBehindDeviceLock(
+            operation = { commands.acknowledge(id, success = true) },
+            beforeUnlock = {
+                executeUpdate("UPDATE tracker_commands SET status = 'DELIVERED' WHERE id = $id")
+            },
+        )
+
+        assertTrue(acknowledged)
+        assertTrue(commandExists("EXECUTED"))
+        assertEquals("PRECISE", TrackerRepository().findAll().single().trackingMode.name)
+    }
+
+    @Test
+    fun `safety stop leaves a concurrently queued stop active`() {
+        insertTracker("race", cutoff)
+        dataSource.connection.use {
+            it.executeUpdate("UPDATE trackers SET tracking_mode = 'PRECISE' WHERE device_id = 'race'")
+        }
+        val commands = CommandRepository()
+
+        val created = runBehindDeviceLock(
+            operation = { commands.createSafetyStopIfStale("race", 60 * 60 * 1000L) },
+            beforeUnlock = {
+                executeUpdate(
+                    "INSERT INTO tracker_commands(device_id, type, status, created_at) " +
+                        "VALUES ('race', 'STOP', 'PENDING', 0)"
+                )
+            },
+        )
+
+        assertFalse(created)
+        assertEquals(1, count("tracker_commands"))
+        val stop = assertNotNull(commands.getPendingForDevice("race"))
+        assertEquals(TrackerCommandType.STOP, stop.type)
+        assertTrue(commands.acknowledge(assertNotNull(stop.id), success = true))
+        assertEquals("IDLE", TrackerRepository().findAll().single().trackingMode.name)
+    }
+
+    private fun <T> runBehindDeviceLock(
+        operation: () -> T,
+        beforeUnlock: Connection.() -> Unit,
+    ): T {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            dataSource.connection.use { blocker ->
+                blocker.autoCommit = false
+                try {
+                    blocker.prepareStatement("SELECT pg_advisory_xact_lock(?)").use {
+                        it.setLong(1, deviceLockKey("race"))
+                        it.execute()
+                    }
+                    val blockerPid = blocker.unwrap(org.postgresql.PGConnection::class.java).backendPID
+                    val result = executor.submit(Callable { operation() })
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                    dataSource.connection.use { observer ->
+                        observer.createStatement().use { statement ->
+                            while (true) {
+                                check(!result.isDone) { "Operation finished without waiting for the device lock" }
+                                val waiting = statement.executeQuery(
+                                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity " +
+                                        "WHERE wait_event = 'advisory' AND " +
+                                        "$blockerPid " +
+                                        "= ANY(pg_blocking_pids(pid)))"
+                                ).use { it.next(); it.getBoolean(1) }
+                                if (waiting) break
+                                check(System.nanoTime() < deadline) { "Operation did not wait for the device lock" }
+                                Thread.sleep(10)
+                            }
+                        }
+                    }
+                    blocker.beforeUnlock()
+                    blocker.commit()
+                    return result.get(10, TimeUnit.SECONDS)
+                } finally {
+                    blocker.rollback()
+                }
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    private fun Connection.executeUpdate(sql: String) {
+        createStatement().use { it.executeUpdate(sql) }
     }
 
     private fun insertTracker(deviceId: String, lastSeenAt: Long) {
