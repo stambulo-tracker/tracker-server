@@ -43,3 +43,12 @@ dependencies {
 tasks.withType<Test> {
     useJUnitPlatform()
 }
+
+tasks.shadowJar {
+    filesMatching("META-INF/services/org.flywaydb.core.extensibility.Plugin") {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
+    mergeServiceFiles {
+        include("META-INF/services/org.flywaydb.core.extensibility.Plugin")
+    }
+}
