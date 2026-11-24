@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY . .
 
-RUN ./gradlew buildFatJar
+RUN sed -i 's/\r$//' gradlew && chmod +x gradlew && ./gradlew buildFatJar
 
 FROM eclipse-temurin:21-jre
 
@@ -15,3 +15,4 @@ COPY --from=build /app/build/libs/*-all.jar app.jar
 EXPOSE 8080
 
 CMD ["java", "-jar", "app.jar"]
+

@@ -7,8 +7,8 @@ ktor:
       - com.stambulo.tracker.config.SerializationKt.configureSerialization
       - com.stambulo.tracker.config.StatusPagesKt.configureStatusPages
       - com.stambulo.tracker.RoutingKt.configureRouting
-      - com.stambulo.tracker.config.SafetySchedulerKt.configureSafetyScheduler
-      - com.stambulo.tracker.config.RetentionSchedulerKt.configureRetentionScheduler
+
+      - com.stambulo.tracker.v2.RetentionKt.configureV2Retention
 
 database:
   jdbcUrl: ${DB_URL}
@@ -17,10 +17,4 @@ database:
   password: ${DB_PASSWORD}
   maximumPoolSize: 10
 
-retention:
-  enabled: false
-  dryRun: true
-  runOnStartup: false
-  intervalMillis: 86400000
-  batchSize: 1000
-  maxBatchesPerRun: 100
+

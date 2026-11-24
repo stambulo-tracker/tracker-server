@@ -25,13 +25,11 @@ dependencies {
     implementation(libs.logback.classic)
 
     // Database
-    implementation(libs.exposed.core)
-    implementation(libs.exposed.jdbc)
-    implementation(libs.exposed.java.time)
+
+
     implementation(libs.postgresql)
     implementation(libs.hikari)
-    implementation(libs.flyway.core)
-    implementation(libs.flyway.postgresql)
+
 
     testImplementation(kotlin("test"))
     testImplementation(ktorLibs.server.testHost)
@@ -43,3 +41,5 @@ dependencies {
 tasks.withType<Test> {
     useJUnitPlatform()
 }
+
+

@@ -1,0 +1,293 @@
+{
+  "info": {
+    "_postman_id": "7a0e485d-2fc1-4b0e-8d0a-3e2133ddab26",
+    "name": "Tracker Server v2",
+    "description": "Synthetic data only. The server has no authentication. Run only against a protected test server. Delete removes the selected device and all its locations.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health check",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Database and schema are ready', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "health"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Sync location",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (!pm.environment.get('locationId') || !pm.environment.get('measuredAt')) {",
+              "    pm.environment.set('locationId', pm.variables.replaceIn('{{$guid}}'));",
+              "    pm.environment.set('measuredAt', new Date().toISOString());",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const data = pm.response.json();",
+              "pm.test('Point is acknowledged and no point is rejected', () => { pm.expect(data.acknowledged).to.be.an('array').that.includes(pm.environment.get('locationId')); pm.expect(data.rejected).to.be.an('object').that.is.empty; });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"{{deviceId}}\",\n  \"defaultName\": \"{{defaultName}}\",\n  \"batteryLevel\": 80,\n  \"locations\": [\n    {\n      \"id\": \"{{locationId}}\",\n      \"latitude\": 0,\n      \"longitude\": 0,\n      \"accuracy\": 10,\n      \"measuredAt\": \"{{measuredAt}}\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v2/sync",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v2",
+            "sync"
+          ]
+        },
+        "description": "Creates a synthetic coordinate. The first run generates locationId and measuredAt; later runs reuse both to test idempotency. Clear both environment values to create a new measurement. Check the acknowledgement, not HTTP status alone."
+      },
+      "response": []
+    },
+    {
+      "name": "List devices",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const devices = pm.response.json();",
+              "pm.test('Device list has the expected fields', () => { pm.expect(devices).to.be.an('array'); devices.forEach(d => { pm.expect(d.deviceId).to.be.a('string'); pm.expect(d.name).to.be.a('string'); pm.expect(d.online).to.be.a('boolean'); pm.expect(d.lastSeenAt).to.be.a('string'); pm.expect(d.lastLocationAt).to.be.a('string'); pm.expect(d).to.have.property('batteryLevel'); }); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v2/trackers",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v2",
+            "trackers"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Location history",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const data = pm.response.json();",
+              "pm.test('History has valid fields', () => { pm.expect(data.locations).to.be.an('array'); data.locations.forEach(p => { pm.expect(p.id).to.be.a('string'); pm.expect(p.latitude).to.be.a('number'); pm.expect(p.longitude).to.be.a('number'); pm.expect(p.measuredAt).to.be.a('string'); }); if (data.nextCursor != null) pm.expect(data.nextCursor).to.be.a('string'); });",
+              "pm.environment.set('cursorEncoded', data.nextCursor ? encodeURIComponent(data.nextCursor) : '');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v2/trackers/{{deviceId}}/locations?limit={{pageSize}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v2",
+            "trackers",
+            "{{deviceId}}",
+            "locations"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "{{pageSize}}"
+            },
+            {
+              "key": "cursor",
+              "value": "{{cursorEncoded}}",
+              "disabled": true
+            }
+          ]
+        },
+        "description": "First request: leave cursor disabled. If nextCursor is returned it is saved URL-encoded as cursorEncoded; enable cursor and resend for the next page. When nextCursor is absent or null, no more pages exist. Disable cursor to restart."
+      },
+      "response": []
+    },
+    {
+      "name": "Rename device",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Device renamed', () => pm.expect(pm.response.json().status).to.eql('updated'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"{{customName}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v2/trackers/{{deviceId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v2",
+            "trackers",
+            "{{deviceId}}"
+          ]
+        },
+        "description": "Requires an existing device. Sync a point first."
+      },
+      "response": []
+    },
+    {
+      "name": "Delete device",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 204', () => pm.response.to.have.status(204));",
+              "pm.test('No response body', () => pm.expect(pm.response.text()).to.eql(''));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/v2/trackers/{{deviceId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v2",
+            "trackers",
+            "{{deviceId}}"
+          ]
+        },
+        "description": "Deletes the selected device and all its coordinates. Run only against a disposable test device. Returns 404 if it does not exist."
+      },
+      "response": []
+    }
+  ]
+}

@@ -1,63 +1,39 @@
-
 package com.stambulo.tracker.config
 
-import com.stambulo.tracker.table.LocationPoints
-import com.stambulo.tracker.table.TrackerCommands
-import com.stambulo.tracker.table.Trackers
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.server.application.*
-import org.flywaydb.core.Flyway
-import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
-import org.jetbrains.exposed.v1.jdbc.Database
-import org.jetbrains.exposed.v1.jdbc.SchemaUtils
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 lateinit var dataSource: HikariDataSource
     private set
 
 fun Application.configureDatabase() {
     val config = environment.config
-
-    val hikariConfig = HikariConfig().apply {
+    dataSource = HikariDataSource(HikariConfig().apply {
         jdbcUrl = config.property("database.jdbcUrl").getString()
         driverClassName = config.property("database.driverClassName").getString()
         username = config.property("database.username").getString()
         password = config.property("database.password").getString()
         maximumPoolSize = config.property("database.maximumPoolSize").getString().toInt()
-    }
-
-    dataSource = HikariDataSource(hikariConfig)
-
-    Database.connect(dataSource)
-
-    transaction {
-        SchemaUtils.create(LocationPoints, Trackers, TrackerCommands)
-    }
-
-    val flywayConfig = Flyway.configure()
-        .dataSource(dataSource)
-        .baselineOnMigrate(true)
-        .baselineVersion("0")
-
-    flywayConfig
-        .getPluginRegister()
-        .getPlugin(PostgreSQLConfigurationExtension::class.java)
-        .setTransactionalLock(false)
-
-    flywayConfig.load().migrate()
+    })
+    monitor.subscribe(ApplicationStopped) { dataSource.close() }
 }
 
-fun isDatabaseHealthy(): Boolean {
-    return try {
-        dataSource.connection.use { connection ->
-            connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT 1").use { result ->
-                    result.next() && result.getInt(1) == 1
-                }
+fun isDatabaseHealthy(): Boolean = try {
+    dataSource.connection.use { c ->
+        c.createStatement().use { s ->
+            s.executeQuery("SELECT device_id, default_name, custom_name, last_seen_at, battery_level FROM devices LIMIT 0").close()
+            s.executeQuery("SELECT id, device_id, latitude, longitude, accuracy, measured_at, received_at FROM locations LIMIT 0").close()
+            s.executeQuery("""SELECT
+                to_regclass('locations_history') IS NOT NULL AND
+                to_regclass('locations_retention') IS NOT NULL AND
+                EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='devices'::regclass AND contype='p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (device_id)') AND
+                EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='locations'::regclass AND contype='p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)') AND
+                EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='locations'::regclass AND confrelid='devices'::regclass AND contype='f' AND confdeltype='c' AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (device_id) REFERENCES %')""").use { r ->
+                check(r.next() && r.getBoolean(1))
             }
         }
-    } catch (_: Exception) {
-        false
     }
-}
+    true
+} catch (_: Exception) { false }
+

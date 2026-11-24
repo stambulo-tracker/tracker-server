@@ -1,32 +1,38 @@
+name: tracker-v2
 services:
   postgres:
     image: postgres:17
-    container_name: tracker-postgres
+    container_name: tracker-v2-postgres
     restart: unless-stopped
-
     environment:
       POSTGRES_DB: tracker
       POSTGRES_USER: tracker
-      POSTGRES_PASSWORD: tracker
-
+      POSTGRES_PASSWORD: ${TRACKER_DB_PASSWORD:?Set TRACKER_DB_PASSWORD in .env}
     volumes:
-      - tracker_postgres_data:/var/lib/postgresql/data
+      - tracker_v2_postgres_data:/var/lib/postgresql/data
+      - ./src/main/resources/v2-schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tracker -d tracker"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
 
   tracker-server:
     build: .
-    container_name: tracker-server
+    container_name: tracker-v2-server
     restart: unless-stopped
-
     depends_on:
-      - postgres
-
+      postgres:
+        condition: service_healthy
     ports:
-      - "8080:8080"
-
+      - "127.0.0.1:8080:8080"
+      - "${TRACKER_BIND_ADDRESS:-192.168.1.50}:8080:8080"
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/tracker
       DB_USER: tracker
-      DB_PASSWORD: tracker
+      DB_PASSWORD: ${TRACKER_DB_PASSWORD:?Set TRACKER_DB_PASSWORD in .env}
 
 volumes:
-  tracker_postgres_data:
+  tracker_v2_postgres_data:
+    name: tracker_v2_postgres_data
