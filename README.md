@@ -11,7 +11,7 @@ The v2 API is intended for a private network only. It has no authentication and 
 - Versioned JSON HTTP API for device synchronization, device listing, location history, renaming and deletion.
 - Transactional batch synchronization with per-point acknowledgements and explicit rejection reasons.
 - Duplicate detection using stable point UUIDs, including conflicting duplicate handling.
-- Device last-contact tracking and deterministic device ordering.
+- Device last-contact tracking, a server-computed online flag and deterministic device ordering.
 - Cursor-based location history with timestamp/UUID ordering and dedicated PostgreSQL indexes.
 - Six-calendar-month server-side location retention, with startup and scheduled cleanup.
 - Database and required-schema health checks, request-size limits and structured error handling.
@@ -22,7 +22,7 @@ The v2 API is intended for a private network only. It has no authentication and 
 | --- | --- |
 | Tracker Android | Captures and persists measurements locally, then uploads them to the v2 synchronization API. |
 | Tracker Server (this repository) | Receives batches, validates and persists data, and exposes device and history endpoints. |
-| CareTrack | Observer application that displays device status and last known location. |
+| CareTrack | Android observer using the v2 device and history API; displays status, an embedded MapLibre map and paginated coordinate history, and supports device renaming and offline-device deletion through the UI. |
 
 ```mermaid
 flowchart LR
@@ -30,10 +30,11 @@ flowchart LR
     S -->|Acknowledgements and rejections| T
     S <-->|SQL and transactions| DB[(PostgreSQL)]
     C[CareTrack Android] -->|Device and location queries| S
-    S -->|Status and stored locations| C
+    S -->|Status and paginated location history| C
+    C -->|Rename and delete requests| S
 ```
 
-The diagram describes the intended system roles. The current CareTrack revision still uses an earlier API contract; observer integration with v2 requires further work.
+The Tracker and CareTrack clients both implement the current v2 API contract. CareTrack no longer requests tracking-mode changes or registers observer leases. Component-level tests are available; full end-to-end verification against an isolated v2 deployment remains planned work.
 
 ## Backend architecture
 
@@ -138,7 +139,7 @@ Use the [Postman API collection](postman/Tracker-Server-v2.postman_collection.js
 
 For Compose, a fresh PostgreSQL volume automatically receives `src/main/resources/v2-schema.sql` on first initialization. For manual installation, create a new empty database and apply that script once, then set DB_URL, DB_USER and DB_PASSWORD. The schema creates `devices` and `locations` with no v2 prefixes. The server does not create or migrate schemas. Do not apply this file to a production database containing old data. The old Compose volume is not reset automatically.
 
-Timestamps are ISO-8601 UTC instants with at most microsecond precision. The retention window is six calendar months in UTC. Cleanup runs at startup and daily. Devices without retained locations are omitted from the list but their names remain stored.
+Timestamps are ISO-8601 UTC instants with at most microsecond precision. The retention window is six calendar months in UTC, based on the time a location was measured. Cleanup runs at startup and daily. Devices without retained locations are omitted from the list but their names remain stored; an empty synchronization can register or update a device without making it visible in the list.
 
 ## API reference
 
@@ -155,9 +156,29 @@ An empty list sends device state alone. A successful response is `{"acknowledged
 `acknowledged` confirms that the identical point was stored in this transaction or already existed at commit time; it may be removed from the local queue. An existing identical point is acknowledged even after it passes the six-month cutoff. If cleanup has already removed it, the server cannot establish prior storage without a separate receipt: it returns `expired`, and does not recreate history. `expired` means the point can never be accepted under retention and may be discarded locally. `id_conflict` and `batch_id_conflict` require resolving conflicting data, not automatic deletion of an unconfirmed point. `invalid_id`, `invalid_measured_at`, `invalid_timestamp_precision`, `invalid_coordinates`, and `invalid_accuracy` require correcting or explicitly discarding invalid local data. `future_timestamp` requires correcting the clock/data or retrying when the time is valid. `rejected` describes this attempt, and its reason determines whether a corrected or later retry is appropriate.
 
 A non-success HTTP response, connection failure, or lost response confirms nothing: retain the batch and retry. Database errors roll back the whole transaction; per-point validation errors do not prevent valid points in the batch from committing. Battery may be null; null keeps the previous value.
-`GET /api/v2/trackers` returns devices with locations, online first sorted by name, then offline by latest location. `GET /api/v2/trackers/{deviceId}/locations?limit=100&cursor=...` returns `locations` and `nextCursor` (URL-encode the cursor). The limit is 1–500. History is newest first and uses a stable timestamp/UUID cursor. A future CareTrack history UI should group consecutive positions while carrying a group over page boundaries.
 
-`PATCH /api/v2/trackers/{deviceId}` accepts `{"name":"Home"}`. `DELETE /api/v2/trackers/{deviceId}` removes the device and all its locations; its next sync creates it again with the supplied default name. Both return 404 for unknown devices.
+### Device status and visibility
+
+`GET /api/v2/trackers` returns devices with at least one location within the six-calendar-month retention window. Each entry includes `deviceId`, `name`, `batteryLevel`, `lastSeenAt`, `online` and `lastLocationAt`.
+
+| Field or state | Meaning |
+| --- | --- |
+| `lastSeenAt` | Server-side time of the last committed synchronization (including an empty location batch); it is not a measurement timestamp. |
+| `lastLocationAt` | Measurement timestamp of the newest retained location. |
+| `online = true` | Last contact is within 25 minutes of the server clock, inclusive. |
+| `online = false` | More than 25 minutes have elapsed since the last contact. |
+
+A recent synchronization can upload older queued positions; `online` does not guarantee that the most recent coordinates are fresh or that the device is still connected at the instant of observation. V2 has no separate heartbeat endpoint, remote tracking-mode control or intermediate connection-lost status. A tracker that stops sending data becomes offline according to the last-contact timeout, not immediately. Health of the backend itself is a separate concern.
+
+The list sorts online devices by case-insensitive name, then offline devices by descending latest location timestamp, with device ID as a deterministic tie-breaker.
+
+### Location history, rename and delete
+
+`GET /api/v2/trackers/{deviceId}/locations?limit=100&cursor=...` returns `locations` and `nextCursor`. The limit is 1–500; the default is 100. History is ordered newest first by measurement timestamp and UUID. Pass the returned cursor unchanged as a URL-encoded query parameter; a null cursor means no further page. Use `limit=1` for the latest measured point. The query returns an empty page when there are no retained locations for the requested device, including an unknown device. CareTrack implements a paginated coordinate list; route rendering and grouping consecutive positions are possible future enhancements.
+
+`PATCH /api/v2/trackers/{deviceId}` accepts `{"name":"Home"}` and returns 200 on success. `DELETE /api/v2/trackers/{deviceId}` returns 204 and removes the device and all its locations. Both return 404 for unknown devices. The backend itself does not restrict deletion to offline devices; that restriction is currently in the Observer UI. Deletion is not a tracking block: a subsequent valid synchronization recreates the device with its supplied default name.
+
+Because the API is unauthenticated, device IDs alone are not authorization credentials. Keep the service reachable only within a protected private test environment; never use a publicly accessible real-data endpoint as a portfolio demonstration.
 
 
 ## Project structure and tests
@@ -185,7 +206,7 @@ For the prepared LarkBox deployment procedure and security prerequisites, see [D
 - Authentication, device-level authorization and data privacy controls.
 - Safe, self-contained demo configuration using synthetic locations and no existing infrastructure.
 - Full PostgreSQL integration-test execution in CI and separation of documentation changes from deployment triggers.
-- CareTrack integration against the v2 API.
+- End-to-end verification of the implemented Tracker and CareTrack v2 clients, including recovery after a backend restart and history pagination.
 - Explicit database migration strategy and production operational readiness.
 
 ## About
